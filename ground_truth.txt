@@ -1,83 +1,22 @@
-# Sigmoid ground truth — top-81 curves by Boltzmann R² + three-phase score
-# Generated from CPAD 2.0 ThT fluorescence kinetics (ABeta40 + ABeta42)
-T-0210
-T-0212
-T-0215
-T-0216
-T-0235
-T-0239
-T-0240
-T-0241
-T-0245
-T-0246
-T-0253
-T-0257
-T-0258
-T-0259
-T-0260
-T-0261
-T-0262
-T-0263
-T-0264
-T-0265
-T-0268
-T-0286
-T-0298
-T-0346
-T-0347
-T-0349
-T-0350
-T-0354
-T-0361
-T-0369
-T-0370
-T-0371
-T-0372
-T-0373
-T-0375
-T-0378
-T-0379
-T-0380
-T-0381
-T-0382
-T-0383
-T-0387
-T-0391
-T-0392
-T-0412
-T-0434
-T-0468
-T-0469
-T-0470
-T-0471
-T-0472
-T-0473
-T-0474
-T-0476
-T-0477
-T-0478
-T-0479
-T-0480
-T-0481
-T-0482
-T-0483
-T-0484
-T-0485
-T-0486
-T-0491
-T-0492
-T-0497
-T-0498
-T-0507
-T-0508
-T-0510
-T-0512
-T-0513
-T-0515
-T-0516
-T-0517
-T-0518
-T-0520
-T-0521
-T-0528
-T-0529
+# Hand-curated sigmoid T-numbers from CPAD 2.0 (79 total).
+# Format: any line containing T-numbers; comma-separated lists OK.
+# Comments starting with # are ignored.
+
+# ABeta40 Wild-type (13)
+239, 241, 243, 244, 245, 246, 249, 251, 253, 255, 263, 264, 292
+
+# ABeta40 Single Mutation (13)
+194, 197, 200, 203, 214, 215, 219, 233, 271, 273, 274, 286, 291
+
+# ABeta42 Wild-type (48)
+369, 370, 371, 372, 373, 374, 375, 378, 379, 380, 381, 382, 383
+385, 386, 387, 390, 391, 392, 402, 405
+468, 469, 470, 471, 472, 473, 474, 476, 477, 478, 479
+483, 484, 485, 492, 497, 498
+507, 508, 510, 511, 512, 517, 518, 521, 528, 529
+
+# ABeta42 Single Mutation (3)
+346, 347, 352
+
+# ABeta42 Double Mutation (2)
+349, 350

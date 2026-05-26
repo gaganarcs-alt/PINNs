@@ -1,6 +1,6 @@
 {
-  "pipeline_version": "v19-clean",
-  "timestamp_utc": "2026-05-26T07:14:57.281617+00:00",
+  "pipeline_version": "v21-final",
+  "timestamp_utc": "2026-05-26T07:44:21.918607+00:00",
   "config": {
     "N_INTERP": 120,
     "BASE_AUG": 5,
@@ -14,18 +14,18 @@
     }
   },
   "file_counts": {
-    "physics_ready": 816,
+    "physics_ready": 744,
     "flat_flagged": 0,
-    "metadata_rows": 816
+    "metadata_rows": 744
   },
   "protein_stats": {
     "ABeta40": {
-      "y_global_median": 0.82545,
-      "y_global_iqr": 0.880725
+      "y_global_median": 1.3296227573664212,
+      "y_global_iqr": 421.63649136905144
     },
     "ABeta42": {
-      "y_global_median": 0.7623,
-      "y_global_iqr": 0.901025
+      "y_global_median": 0.8927231184926311,
+      "y_global_iqr": 0.8485172902891809
     }
   }
 }
