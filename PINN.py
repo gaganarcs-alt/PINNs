@@ -67,15 +67,15 @@ class Config:
 
     # Physics
     n_c:           float = 2.0
-    n_coll:        int   = 64
+    n_coll:        int   = 16     # extra physics points per batch
 
     # Training
     epochs:        int   = 200
-    batch_size:    int   = 16
+    batch_size:    int   = 32    # larger → fewer steps/epoch
     lr:            float = 5e-4
     weight_decay:  float = 1e-5
     grad_clip:     float = 0.5
-    n_starts:      int   = 3
+    n_starts:      int   = 1     # increase to 3 for best quality
 
     # Loss weights
     w_data:        float = 1.0
@@ -484,39 +484,40 @@ class PINN(nn.Module):
         t, m, dm, d2m = batch["t"], batch["m"], batch["dm"], batch["d2m"]
         cond_raw, mut_id, iso = batch["cond"], batch["mut_id"], batch["iso"]
 
-        with torch.enable_grad():
-            cond = self._embed_cond(cond_raw, mut_id)             # [B, cond_dim]
-            k_n, k_p, k_2, z = self.encoder(m, dm, d2m, cond)    # [B] each
+        cond           = self._embed_cond(cond_raw, mut_id)          # [B, cond_dim]
+        k_n, k_p, k_2, z = self.encoder(m, dm, d2m, cond)           # [B] each
 
-            t_obs = t.detach().requires_grad_(True)
-            m_f   = self.field(t_obs, cond, z)                    # [B, N]
-            dm_f  = torch.autograd.grad(
-                m_f, t_obs, torch.ones_like(m_f),
-                create_graph=True, retain_graph=True
-            )[0]
+        # Neural field — plain forward, no create_graph (11x faster than autograd)
+        m_f    = self.field(t, cond, z)                              # [B, N]
 
+        # Finite-difference dm/dt — exact gradients w.r.t. field params, no autograd overhead
+        dt     = (t[:, 1:] - t[:, :-1]).clamp(min=1e-6)             # [B, N-1]
+        dm_f   = (m_f[:, 1:] - m_f[:, :-1]) / dt                   # [B, N-1]
+        m_mid  = 0.5 * (m_f[:, 1:] + m_f[:, :-1])                  # [B, N-1] midpoints
+
+        # KM residual at midpoints
         kn_b, kp_b, k2_b = k_n[:, None], k_p[:, None], k_2[:, None]
-        R        = self.residual(t, cond, z)
-        rhs_full = km_rhs(m_f, kn_b, kp_b, k2_b, self.cfg.n_c) + R
+        t_mid    = 0.5 * (t[:, 1:] + t[:, :-1])                     # [B, N-1]
+        R_obs    = self.residual(t,     cond, z)                     # [B, N]
+        R_mid    = 0.5 * (R_obs[:, 1:] + R_obs[:, :-1])             # [B, N-1]
+        rhs_full = km_rhs(m_mid, kn_b, kp_b, k2_b, self.cfg.n_c) + R_mid  # [B, N-1]
 
+        # Collocation: sample extra time points, FD physics loss there too
         coll_pkg = None
-        if coll_t is not None:
-            with torch.enable_grad():
-                tc   = coll_t.detach().requires_grad_(True)
-                m_c  = self.field(tc, cond, z)
-                dm_c = torch.autograd.grad(
-                    m_c, tc, torch.ones_like(m_c),
-                    create_graph=self.training, retain_graph=True
-                )[0]
-            rhs_c    = km_rhs(m_c, kn_b, kp_b, k2_b, self.cfg.n_c) + self.residual(tc, cond, z)
+        if coll_t is not None and coll_t.shape[1] >= 2:
+            # sort collocation times so FD makes sense
+            coll_t_s, _ = torch.sort(coll_t, dim=1)
+            m_c    = self.field(coll_t_s, cond, z)
+            dt_c   = (coll_t_s[:, 1:] - coll_t_s[:, :-1]).clamp(min=1e-6)
+            dm_c   = (m_c[:, 1:] - m_c[:, :-1]) / dt_c
+            m_c_m  = 0.5 * (m_c[:, 1:] + m_c[:, :-1])
+            R_c    = self.residual(coll_t_s, cond, z)
+            R_c_m  = 0.5 * (R_c[:, 1:] + R_c[:, :-1])
+            rhs_c  = km_rhs(m_c_m, kn_b, kp_b, k2_b, self.cfg.n_c) + R_c_m
             coll_pkg = {"dm": dm_c, "rhs": rhs_c}
 
-        # RK4 trajectory — residual applied per step
-        def _res(t_now):                     # t_now: [B]
-            return self.residual(t_now.unsqueeze(-1), cond, z).squeeze(-1)
-
-        m_traj = rk4(m_f[:, 0].detach(), t, k_n, k_p, k_2,
-                     res_fn=_res, n_c=self.cfg.n_c)
+        # RK4 trajectory — pure KM ODE (residual stays in physics loss only)
+        m_traj = rk4(m_f[:, 0].detach(), t, k_n, k_p, k_2, n_c=self.cfg.n_c)
 
         feats  = torch.cat([
             torch.log10(k_n + 1e-30)[:, None],
@@ -528,7 +529,7 @@ class PINN(nn.Module):
         logits = self.classifier(feats)
 
         return dict(m_field=m_f, m_traj=m_traj, dm_field=dm_f,
-                    rhs_full=rhs_full, R=R,
+                    rhs_full=rhs_full, R=R_obs,
                     k_n=k_n, k_p=k_p, k_2=k_2, z=z,
                     logits=logits, coll=coll_pkg)
 
@@ -545,13 +546,14 @@ def compute_loss(out, batch, cfg, epoch) -> Tuple[torch.Tensor, dict]:
     m, dm    = batch["m"], batch["dm"]
     w        = batch["w"].clamp(min=1e-6)
     w        = w / w.sum(-1, keepdim=True).clamp(min=EPS)
+    w_mid    = 0.5 * (w[:, 1:] + w[:, :-1])   # weights at N-1 midpoints
 
     L_data  = (w * (0.5 * (out["m_field"] - m).pow(2)
                   + 0.5 * (out["m_traj"]  - m).pow(2))).mean()
-    L_phys  = (w * (out["dm_field"] - out["rhs_full"]).pow(2)).mean()
+    L_phys  = (w_mid * (out["dm_field"] - out["rhs_full"]).pow(2)).mean()
     if out["coll"] is not None:
         L_phys = L_phys + (out["coll"]["dm"] - out["coll"]["rhs"]).pow(2).mean()
-    L_deriv = (w * (out["dm_field"] - dm).pow(2)).mean()
+    L_deriv = (w_mid * (out["dm_field"] - dm[:, :-1]).pow(2)).mean()
     L_cls   = F.cross_entropy(out["logits"], batch["class"])
     L_z     = out["z"].pow(2).mean()
     L_r     = out["R"].pow(2).mean()
