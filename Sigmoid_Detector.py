@@ -74,6 +74,10 @@ FEATURE_NAMES = [
     "plateau_high", "plateau_flatness",
     "smoothness", "auc_balance",
     "n_points", "lag_fraction",
+    # New discriminative features
+    "curvature_integral",      # |d²y/dt²| integral — high for sharp sigmoid transition
+    "t10_t90_ratio",           # t₁₀/t₉₀ — high ratio signals clear lag phase
+    "concentrated_derivative", # 1 − entropy(dy/dt) — high = peaked rise (sigmoid)
 ]
 
 
@@ -225,6 +229,64 @@ def lag_fraction(t, y, threshold=0.10):
     return float(below.max()) if len(below) else 0.0
 
 
+def curvature_integral(t: np.ndarray, y: np.ndarray) -> float:
+    """Integral of |d²y/dt²| over the normalised curve.
+    High for sigmoidal (sharp, concentrated transition);
+    low for monotone exponential or flat/noisy curves."""
+    if len(y) < 7:
+        return 0.0
+    y_s = np.convolve(y, np.ones(3) / 3.0, mode="same")
+    d2 = np.gradient(np.gradient(y_s, t), t)
+    _trapz = np.trapezoid if hasattr(np, "trapezoid") else np.trapz
+    return float(min(float(_trapz(np.abs(d2), t)), 100.0))
+
+
+def t10_t90_ratio(t: np.ndarray, y: np.ndarray,
+                  lo: float = 0.10, hi: float = 0.90) -> float:
+    """Ratio t₁₀/t₉₀ in normalised time.
+    A nucleation-dependent sigmoid has a clear lag phase, so the curve
+    first crosses 10 % relatively late → high ratio (> 0.5).
+    A pure monotone rise crosses 10 % early → low ratio (< 0.2)."""
+    idx_lo = np.where(y >= lo)[0]
+    idx_hi = np.where(y >= hi)[0]
+    if len(idx_lo) == 0 or len(idx_hi) == 0:
+        return 0.0
+    t90 = float(t[idx_hi[0]])
+    if t90 < 1e-9:
+        return 0.0
+    return float(np.clip(float(t[idx_lo[0]]) / t90, 0.0, 1.0))
+
+
+def concentrated_derivative(t: np.ndarray, y: np.ndarray) -> float:
+    """1 − normalised Shannon entropy of the clipped positive derivative.
+    High (→ 1) = peaked, concentrated rise (sigmoid-like);
+    low (→ 0) = spread / flat / noisy."""
+    if len(y) < 7:
+        return 0.0
+    y_s = np.convolve(y, np.ones(3) / 3.0, mode="same")
+    dy = np.clip(np.gradient(y_s, t), 0, None)
+    total = dy.sum()
+    if total < 1e-9:
+        return 0.0
+    p = dy / total
+    p = p[p > 1e-9]
+    entropy = float(-np.sum(p * np.log(p + 1e-12)))
+    max_ent = float(np.log(len(dy)))
+    return float(np.clip(1.0 - entropy / (max_ent + 1e-9), 0.0, 1.0))
+
+
+def _is_all_plateau(t: np.ndarray, y: np.ndarray,
+                    thresh: float = 0.01) -> bool:
+    """Detect curves with negligible dynamic range (CV < thresh).
+    These are flat measurements (fully aggregated before recording, or
+    no aggregation at all) and cannot show a sigmoidal transition."""
+    mean_y = float(np.abs(y).mean())
+    if mean_y < 1e-9:
+        return False   # all-zero: not a plateau, let classifier decide
+    cv = float(y.std() / mean_y)
+    return cv < thresh
+
+
 def extract_features(t, y) -> np.ndarray:
     """Return the 17-element feature vector defined in FEATURE_NAMES."""
     tn, yn = normalize(t, y)
@@ -255,6 +317,9 @@ def extract_features(t, y) -> np.ndarray:
         max(0.0, min(1.0 - abs(auc - 0.5) * 2.0, 1.0)),
         float(n),
         lag_fraction(tn, yn),
+        curvature_integral(tn, yn),
+        t10_t90_ratio(tn, yn),
+        concentrated_derivative(tn, yn),
     ], dtype=float)
 
 
@@ -497,14 +562,21 @@ def run(args, log):
     csv_files = sorted(p for p in in_dir.iterdir() if p.suffix == ".csv")
     log.info(f"CSV files found              : {len(csv_files)}")
 
-    records = []
+    # Load curves; early-reject all-plateau (zero dynamic range) curves
+    records, plateau_skipped = [], []
     for path in csv_files:
         rec = load_curve(path)
         if rec is None:
             continue
+        if _is_all_plateau(rec["t"], rec["y"]):
+            plateau_skipped.append(rec["id"])
+            continue
         rec["features"] = extract_features(rec["t"], rec["y"])
         records.append(rec)
     log.info(f"Successfully parsed          : {len(records)}")
+    if plateau_skipped:
+        log.info(f"All-plateau early-rejected   : {len(plateau_skipped)}  "
+                 f"(e.g. {plateau_skipped[:3]})")
 
     X = np.nan_to_num(np.array([r["features"] for r in records]),
                       nan=0.0, posinf=1.0, neginf=0.0)
@@ -562,18 +634,60 @@ def run(args, log):
     threshold = args.threshold if args.threshold is not None else model["thr"]
     if args.threshold is not None:
         log.info(f"  Override threshold        : {threshold:.4f}")
-    preds = (proba >= threshold).astype(int)
-    log.info(f"Predicted sigmoids           : {int(preds.sum())}")
 
+    # ── Three-way categorisation: positive / borderline / negative ──────────
+    # Borderline = within 0.15 below the threshold; flagged for manual review.
+    borderline_lo = max(0.30, threshold - 0.15)
+    proba_cats = []
+    for p in proba:
+        if p >= threshold:
+            proba_cats.append("positive")
+        elif p >= borderline_lo:
+            proba_cats.append("borderline")
+        else:
+            proba_cats.append("negative")
+
+    n_pos = sum(1 for c in proba_cats if c == "positive")
+    n_brd = sum(1 for c in proba_cats if c == "borderline")
+    log.info(f"Predicted sigmoids           : {n_pos}  "
+             f"(+{n_brd} borderline flagged for manual review)")
+
+    # ── Disagreement report vs ground truth ─────────────────────────────────
+    gt_in_data   = sum(1 for r in records if r["id"] in gt)
+    false_negs   = sorted(r["id"] for r, c in zip(records, proba_cats)
+                          if r["id"] in gt and c != "positive")
+    false_pos    = sorted(r["id"] for r, c in zip(records, proba_cats)
+                          if r["id"] not in gt and c == "positive")
+    log.info(f"GT disagreements             : "
+             f"{len(false_negs)} FN / {len(false_pos)} FP  "
+             f"(vs {gt_in_data} GT positives present in dataset)")
+    if false_negs:
+        log.info(f"  Missed GT positives   : "
+                 f"{', '.join(false_negs[:8])}"
+                 + (" …" if len(false_negs) > 8 else ""))
+    if false_pos:
+        log.info(f"  Non-GT called pos.    : "
+                 f"{', '.join(false_pos[:8])}"
+                 + (" …" if len(false_pos) > 8 else ""))
+
+    # ── Route files ──────────────────────────────────────────────────────────
     sigmoid_root = out_dir / "Sigmoid"
     if sigmoid_root.exists():
         shutil.rmtree(sigmoid_root)
     sigmoid_root.mkdir(parents=True)
 
-    routing, unrouted = {}, []
-    for r, pred in zip(records, preds):
-        if not pred:
+    routing, unrouted, borderline_ct = {}, [], 0
+    for r, cat in zip(records, proba_cats):
+        if cat == "negative":
             continue
+        src = in_dir / f"{r['id']}.csv"
+        if cat == "borderline":
+            dest_dir = sigmoid_root / "Borderline"
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dest_dir / f"{r['id']}.csv")
+            borderline_ct += 1
+            continue
+        # positive → protein/mutation subfolder
         sub = get_subfolder(r)
         if sub is None:
             unrouted.append(r["id"])
@@ -581,13 +695,15 @@ def run(args, log):
         pdir, mdir = sub
         dest = sigmoid_root / pdir / mdir
         dest.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(in_dir / f"{r['id']}.csv", dest / f"{r['id']}.csv")
+        shutil.copyfile(src, dest / f"{r['id']}.csv")
         key = f"{pdir}/{mdir}"
         routing[key] = routing.get(key, 0) + 1
 
     log.info(f"Sigmoid/ folder              : {sigmoid_root}")
     for k in sorted(routing):
         log.info(f"  {k:<32s} {routing[k]}")
+    if borderline_ct:
+        log.info(f"  Borderline/              {borderline_ct}  (review manually)")
     if unrouted:
         log.warning(f"  Unrouted: {unrouted}")
 

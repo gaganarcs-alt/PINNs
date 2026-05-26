@@ -102,6 +102,10 @@ _DS_PROT_SEL_IDX = {"1": 1, "2": 0, "3": 2}
 
 _ENTRY_ID_STRICT_RE = re.compile(r"^([RTO])-(\d{4,6})$")
 
+# Thread-safe set of 404 IDs accumulated during download_all
+_404_IDS: set  = set()
+_404_LOCK       = threading.Lock()
+
                                   
 _ID_TYPE_LABELS = {
     "R": "Aggregation Rates (kagg)",
@@ -871,6 +875,21 @@ def _make_session(driver=None):
     return s
 
 
+def _make_worker_session(base_sess):
+    """Create an independent requests.Session for a parallel download worker.
+    Copies retry config and cookies from base_sess so authentication carries over."""
+    s = requests.Session()
+    s.mount("https://", HTTPAdapter(max_retries=Retry(
+        total=HTTP_RETRY_TOTAL, backoff_factor=HTTP_BACKOFF,
+        status_forcelist=[429, 500, 502, 503, 504], allowed_methods=["GET"],
+        connect=HTTP_RETRY_TOTAL, read=HTTP_RETRY_TOTAL,
+    )))
+    s.headers.update(base_sess.headers)
+    for c in base_sess.cookies:
+        s.cookies.set(c.name, c.value, domain=getattr(c, "domain", ""))
+    return s
+
+
 def _dl_one(sess, eid):
     """Download one entry CSV with retry on network timeout or server error."""
     url = DOWNLOAD_URL.format(eid=eid)
@@ -886,6 +905,8 @@ def _dl_one(sess, eid):
                     t = tag.get_text()
                     if _valid_csv(t): return t.strip()
             elif r.status_code == 404:
+                with _404_LOCK:
+                    _404_IDS.add(eid)
                 print(f"\n  ⚠  404 for {eid} — skipping.")
                 return None
             else:
@@ -903,32 +924,102 @@ def _dl_one(sess, eid):
     return None
 
 
-def download_all(sess, entry_ids):
+def download_all(sess, entry_ids, force=False, n_workers=3):
+    """Download entry CSVs with optional parallelism, tqdm progress, and manifest.
+
+    Parameters
+    ----------
+    force     : re-download even when a valid file already exists
+    n_workers : parallel download threads (default 3; use 1 to disable)
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
     DOWNLOAD_DIR.mkdir(exist_ok=True)
-    saved, cached = [], []
-    total = len(entry_ids)
-    print()
-    for i, eid in enumerate(entry_ids, 1):
+    total  = len(entry_ids)
+    saved  = []
+    cached = []
+    failed = []
+    lock   = threading.Lock()
+
+    # Optional tqdm progress bar (already in requirements.txt)
+    try:
+        from tqdm import tqdm
+        pbar = tqdm(total=total, unit="file", ncols=80, desc="Downloading")
+    except ImportError:
+        pbar = None
+
+    def _process(eid):
         dest = DOWNLOAD_DIR / f"{eid}.csv"
-        sys.stdout.write(f"\r  [{i:>4}/{total}]  {eid}  ({len(saved)} saved)...   ")
-        sys.stdout.flush()
-        if dest.exists():
+        worker_sess = _make_worker_session(sess)
+
+        # Skip if a valid file already exists (unless --force)
+        if not force and dest.exists():
             try:
                 if _valid_csv(dest.read_text("utf-8")):
-                    saved.append(dest); cached.append(eid); continue
+                    with lock:
+                        saved.append(dest)
+                        cached.append(eid)
+                    if pbar: pbar.update(1)
+                    return
                 dest.unlink()
-            except Exception: pass
+            except Exception:
+                pass
+
         time.sleep(DL_DELAY)
-        text = _dl_one(sess, eid)
-        if text:
-            dest.write_text(text, "utf-8")
-            saved.append(dest)
-    print(f"\r  ✅  {len(saved)}/{total} files  "
-          f"({len(saved)-len(cached)} new, {len(cached)} cached)          ")
+        text = _dl_one(worker_sess, eid)
+        with lock:
+            if text:
+                dest.write_text(text, "utf-8")
+                saved.append(dest)
+            else:
+                failed.append(eid)
+        if pbar: pbar.update(1)
+
+    print()
+    if n_workers > 1:
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            list(pool.map(_process, entry_ids))
+    else:
+        for eid in entry_ids:
+            _process(eid)
+
+    if pbar:
+        pbar.close()
+
+    new_ct = len(saved) - len(cached)
+    print(f"  ✅  {len(saved)}/{total} files  "
+          f"({new_ct} new, {len(cached)} cached, {len(failed)} failed)   ")
+
+    # Write download manifest (JSON)
+    manifest = {
+        "total": total,
+        "saved": len(saved),
+        "cached": len(cached),
+        "new_downloads": new_ct,
+        "failed": sorted(failed),
+        "missing_404": sorted(_404_IDS),
+        "timestamp": int(time.time()),
+    }
+    manifest_path = DOWNLOAD_DIR / "download_log.json"
+    try:
+        manifest_path.write_text(json.dumps(manifest, indent=2))
+        print(f"  📊  Manifest → {manifest_path}")
+    except Exception as e:
+        print(f"  ⚠  Manifest write failed: {e}")
+
+    # Write missing IDs file (separate from main log)
+    if _404_IDS:
+        missing_path = DOWNLOAD_DIR / "missing_ids.txt"
+        try:
+            missing_path.write_text("\n".join(sorted(_404_IDS)) + "\n")
+            print(f"  ⚠  {len(_404_IDS)} missing IDs → {missing_path}")
+        except Exception as e:
+            print(f"  ⚠  Missing IDs write failed: {e}")
+
     return sorted(saved)
 
 
-def main():
+def main(force=False, workers=3):
     print("\n  ╔════════════════════════════════════════════════╗")
     print("  ║   CPAD 2.0 — Aggregation Kinetics Downloader   ║")
     print("  ╚════════════════════════════════════════════════╝")
@@ -1042,8 +1133,8 @@ def main():
     sess = _make_session(driver)
     driver.quit()
 
-                                                                                 
-    saved = download_all(sess, entry_ids)
+
+    saved = download_all(sess, entry_ids, force=force, n_workers=workers)
     if not saved:
         print("\n  ❌  No CSV files could be downloaded.\n"); sys.exit(1)
 
@@ -1052,8 +1143,16 @@ def main():
 
 
 if __name__ == "__main__":
-                                                                                 
-    if len(sys.argv) > 1 and sys.argv[1] == "--self-test":
+    import argparse as _ap
+    _p = _ap.ArgumentParser(add_help=False)
+    _p.add_argument("--self-test", action="store_true")
+    _p.add_argument("--force",   action="store_true",
+                    help="re-download even when file already exists and is valid")
+    _p.add_argument("--workers", type=int, default=3,
+                    help="parallel download threads (default 3; 1 = serial)")
+    _cli, _ = _p.parse_known_args()
+
+    if _cli.self_test:
         import unittest
 
         class TestEntryIDClassification(unittest.TestCase):
@@ -1135,4 +1234,4 @@ if __name__ == "__main__":
         result = unittest.TextTestRunner(verbosity=2).run(suite)
         sys.exit(0 if result.wasSuccessful() else 1)
 
-    main()
+    main(force=_cli.force, workers=_cli.workers)
