@@ -856,7 +856,8 @@ def _make_session(driver=None):
     s = requests.Session()
     s.mount("https://", HTTPAdapter(max_retries=Retry(
         total=HTTP_RETRY_TOTAL, backoff_factor=HTTP_BACKOFF,
-        status_forcelist=[429,500,502,503,504], allowed_methods=["GET"]
+        status_forcelist=[429,500,502,503,504], allowed_methods=["GET"],
+        connect=HTTP_RETRY_TOTAL, read=HTTP_RETRY_TOTAL,  # retry on network timeout
     )))
     s.headers.update({
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -871,17 +872,15 @@ def _make_session(driver=None):
 
 
 def _dl_one(sess, eid):
-    """
-    FIX #4: eid is the FULL string like 'T-0042' — used verbatim in URL.
-    """
+    """Download one entry CSV with retry on network timeout or server error."""
     url = DOWNLOAD_URL.format(eid=eid)
     for attempt in range(DL_MAX_RETRIES):
+        wait = DL_RETRY_BACKOFF ** attempt
         try:
-            r = sess.get(url, timeout=40, headers={"Referer": KINETICS_URL})
+            r = sess.get(url, timeout=(10, 60), headers={"Referer": KINETICS_URL})
             if r.status_code == 200:
                 text = r.text.strip()
                 if _valid_csv(text): return text
-                                                      
                 soup = BeautifulSoup(r.text, "html.parser")
                 for tag in soup.find_all(["pre","code","textarea"]):
                     t = tag.get_text()
@@ -889,10 +888,18 @@ def _dl_one(sess, eid):
             elif r.status_code == 404:
                 print(f"\n  ⚠  404 for {eid} — skipping.")
                 return None
+            else:
+                print(f"\n  ⚠  HTTP {r.status_code} for {eid} (attempt {attempt+1}/{DL_MAX_RETRIES})")
+        except requests.exceptions.ConnectTimeout as e:
+            print(f"\n  ⚠  Connect timeout for {eid} (attempt {attempt+1}/{DL_MAX_RETRIES}) — retry in {wait:.0f}s")
+        except requests.exceptions.ReadTimeout as e:
+            print(f"\n  ⚠  Read timeout for {eid} (attempt {attempt+1}/{DL_MAX_RETRIES}) — retry in {wait:.0f}s")
+        except requests.exceptions.ConnectionError as e:
+            print(f"\n  ⚠  Connection error for {eid} (attempt {attempt+1}/{DL_MAX_RETRIES}) — retry in {wait:.0f}s")
         except Exception as e:
             print(f"\n  ⚠  Download error attempt {attempt+1}: {e}")
         if attempt < DL_MAX_RETRIES - 1:
-            time.sleep(DL_RETRY_BACKOFF ** attempt)
+            time.sleep(wait)
     return None
 
 
