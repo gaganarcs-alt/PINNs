@@ -1,28 +1,17 @@
+# Model cache
+.sigmoid_model_cache.joblib
+
 # Python
 __pycache__/
-*.py[cod]
-*$py.class
-*.so
-*.egg
+*.pyc
+*.pyo
+*.pyd
+.Python
 *.egg-info/
 dist/
 build/
-*.spec
 
-# Virtual environments
-.venv/
-venv/
-env/
-
-# Jupyter
-.ipynb_checkpoints/
-
-# PyTorch / ML artefacts
-*.pth
-*.pt
-*.ckpt
-
-# IDE / editors
+# IDE
 .vscode/
 .idea/
 *.swp
@@ -32,14 +21,5 @@ env/
 .DS_Store
 Thumbs.db
 
-# Testing & coverage
-.pytest_cache/
-.coverage
-htmlcov/
-
-# Outputs / logs
-logs/
-runs/
-outputs/
+# Logs
 *.log
-results/

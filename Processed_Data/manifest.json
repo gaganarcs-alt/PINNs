@@ -1,0 +1,31 @@
+{
+  "pipeline_version": "v19-clean",
+  "timestamp_utc": "2026-05-26T07:14:57.281617+00:00",
+  "config": {
+    "N_INTERP": 120,
+    "BASE_AUG": 5,
+    "MAX_AUG": 60,
+    "ODE_MSE_GATE": 0.05,
+    "SNR_FLOOR": 3.0,
+    "SPLIT_RATIOS": {
+      "train": 0.7,
+      "val": 0.15,
+      "test": 0.15
+    }
+  },
+  "file_counts": {
+    "physics_ready": 816,
+    "flat_flagged": 0,
+    "metadata_rows": 816
+  },
+  "protein_stats": {
+    "ABeta40": {
+      "y_global_median": 0.82545,
+      "y_global_iqr": 0.880725
+    },
+    "ABeta42": {
+      "y_global_median": 0.7623,
+      "y_global_iqr": 0.901025
+    }
+  }
+}
