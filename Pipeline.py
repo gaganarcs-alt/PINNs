@@ -35,6 +35,9 @@ GLOBAL_SEED  = 42
 SPLIT_RATIOS = {"train": 0.70, "val": 0.15, "test": 0.15}
 EPS          = 1e-9
 
+# Non-protein sub-directories of INPUT_ROOT that must be skipped
+SKIP_INPUT_DIRS = {"Borderline"}
+
 UNIT_TO_MIN: dict[str, float] = {
     "minutes": 1.0, "minute": 1.0, "min": 1.0, "hours": 60.0, "hour": 60.0,
     "hr": 60.0, "h": 60.0, "days": 1440.0, "day": 1440.0, "d": 1440.0,
@@ -307,22 +310,25 @@ def process_file(path: Path, n_aug: int, cls: str,
     ph    = _sf(src.get("ph"), float("nan"))
     cond  = make_cond_hash(m0, temp, ph, seeds)
 
-    snr_raw = compute_snr(y)
     _, _, le, pb = detect_phases(x, y)
     lf, pf = le / max(len(y), 1), pb / max(len(y), 1)
 
-    pairs = [(x.copy(), y.copy())] + make_augments(x, y, n_aug, stem, snr_raw, lf, pf)
+    pairs = [(x.copy(), y.copy())] + make_augments(x, y, n_aug, stem, compute_snr(y), lf, pf)
     stems = [f"{stem}_aug0"] + [f"{stem}_aug{i+1}" for i in range(n_aug)]
     out_base = OUTPUT_ROOT / path.relative_to(INPUT_ROOT).parent / "PhysicsReady"
 
+    snr_log = float("nan")   # SNR of original interpolated curve — used for the log line
     for (ax, ay), s in zip(pairs, stems):
         is_aug = int(s.split("_aug")[-1]) > 0
         xi, yi = interpolate_xy(ax, ay)                  # Step 3: interpolate
+        snr    = compute_snr(yi)                          # consistent: always on interpolated yi
+        if not is_aug:
+            snr_log = snr                                 # capture for log line below
         mg     = (yi - g_median) / (g_iqr + EPS)         # Step 4: global normalize
         phases, probs, _, _ = detect_phases(xi, mg)      # Step 5: phases
         dm, d2 = compute_derivatives(xi, mg, probs)      # Step 6: derivatives
 
-        snr = compute_snr(yi); is_flat = np.isfinite(snr) and snr < SNR_FLOOR
+        is_flat = np.isfinite(snr) and snr < SNR_FLOOR
         n = len(xi); tnorm = (xi - xi.min()) / (xi.max() - xi.min() + EPS)
         def F(v): return np.full(n, round(v, 4) if np.isfinite(v) else float("nan"))
 
@@ -350,7 +356,8 @@ def process_file(path: Path, n_aug: int, cls: str,
             "has_seeds": int(seeds), "physics_ready_path": str(out_path),
         })
 
-    log.info("[OK +%2d]  %s  SNR=%.1f  %s", n_aug, path.relative_to(INPUT_ROOT), snr_raw or 0.0, unit)
+    log.info("[OK +%2d]  %s  SNR=%.1f  %s", n_aug, path.relative_to(INPUT_ROOT),
+             snr_log if np.isfinite(snr_log) else 0.0, unit)
 
 
 def main() -> None:
@@ -362,7 +369,8 @@ def main() -> None:
     OUTPUT_ROOT.mkdir(parents=True)
 
     total = 0
-    for pdir in sorted(d for d in INPUT_ROOT.iterdir() if d.is_dir()):
+    for pdir in sorted(d for d in INPUT_ROOT.iterdir()
+                       if d.is_dir() and d.name not in SKIP_INPUT_DIRS):
         log.info("── %s ──────────────────────", pdir.name)
         groups = collect_groups(pdir)
         amap   = aug_counts(groups)

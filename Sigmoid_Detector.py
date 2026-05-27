@@ -635,29 +635,15 @@ def run(args, log):
     if args.threshold is not None:
         log.info(f"  Override threshold        : {threshold:.4f}")
 
-    # ── Three-way categorisation: positive / borderline / negative ──────────
-    # Borderline = within 0.15 below the threshold; flagged for manual review.
-    borderline_lo = max(0.30, threshold - 0.15)
-    proba_cats = []
-    for p in proba:
-        if p >= threshold:
-            proba_cats.append("positive")
-        elif p >= borderline_lo:
-            proba_cats.append("borderline")
-        else:
-            proba_cats.append("negative")
-
-    n_pos = sum(1 for c in proba_cats if c == "positive")
-    n_brd = sum(1 for c in proba_cats if c == "borderline")
-    log.info(f"Predicted sigmoids           : {n_pos}  "
-             f"(+{n_brd} borderline flagged for manual review)")
+    preds = (proba >= threshold).astype(int)
+    log.info(f"Predicted sigmoids           : {int(preds.sum())}")
 
     # ── Disagreement report vs ground truth ─────────────────────────────────
-    gt_in_data   = sum(1 for r in records if r["id"] in gt)
-    false_negs   = sorted(r["id"] for r, c in zip(records, proba_cats)
-                          if r["id"] in gt and c != "positive")
-    false_pos    = sorted(r["id"] for r, c in zip(records, proba_cats)
-                          if r["id"] not in gt and c == "positive")
+    gt_in_data = sum(1 for r in records if r["id"] in gt)
+    false_negs = sorted(r["id"] for r, p in zip(records, preds)
+                        if r["id"] in gt and p == 0)
+    false_pos  = sorted(r["id"] for r, p in zip(records, preds)
+                        if r["id"] not in gt and p == 1)
     log.info(f"GT disagreements             : "
              f"{len(false_negs)} FN / {len(false_pos)} FP  "
              f"(vs {gt_in_data} GT positives present in dataset)")
@@ -670,24 +656,16 @@ def run(args, log):
                  f"{', '.join(false_pos[:8])}"
                  + (" …" if len(false_pos) > 8 else ""))
 
-    # ── Route files ──────────────────────────────────────────────────────────
+    # ── Route confirmed positives only ───────────────────────────────────────
     sigmoid_root = out_dir / "Sigmoid"
     if sigmoid_root.exists():
         shutil.rmtree(sigmoid_root)
     sigmoid_root.mkdir(parents=True)
 
-    routing, unrouted, borderline_ct = {}, [], 0
-    for r, cat in zip(records, proba_cats):
-        if cat == "negative":
+    routing, unrouted = {}, []
+    for r, pred in zip(records, preds):
+        if not pred:
             continue
-        src = in_dir / f"{r['id']}.csv"
-        if cat == "borderline":
-            dest_dir = sigmoid_root / "Borderline"
-            dest_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(src, dest_dir / f"{r['id']}.csv")
-            borderline_ct += 1
-            continue
-        # positive → protein/mutation subfolder
         sub = get_subfolder(r)
         if sub is None:
             unrouted.append(r["id"])
@@ -695,15 +673,13 @@ def run(args, log):
         pdir, mdir = sub
         dest = sigmoid_root / pdir / mdir
         dest.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(src, dest / f"{r['id']}.csv")
+        shutil.copyfile(in_dir / f"{r['id']}.csv", dest / f"{r['id']}.csv")
         key = f"{pdir}/{mdir}"
         routing[key] = routing.get(key, 0) + 1
 
     log.info(f"Sigmoid/ folder              : {sigmoid_root}")
     for k in sorted(routing):
         log.info(f"  {k:<32s} {routing[k]}")
-    if borderline_ct:
-        log.info(f"  Borderline/              {borderline_ct}  (review manually)")
     if unrouted:
         log.warning(f"  Unrouted: {unrouted}")
 
