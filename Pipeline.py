@@ -24,8 +24,8 @@ except ImportError:
 
 warnings.filterwarnings("ignore", category=RuntimeWarning)
 
-INPUT_ROOT   = Path("Sigmoid")
-OUTPUT_ROOT  = Path("Processed_Data")
+INPUT_ROOT   = Path("Sigmoid Files")
+OUTPUT_ROOT  = Path("Processed Data Files")
 N_INTERP     = 120
 BASE_AUG     = 5
 MAX_AUG      = 60

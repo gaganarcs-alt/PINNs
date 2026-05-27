@@ -657,7 +657,7 @@ def run(args, log):
                  + (" …" if len(false_pos) > 8 else ""))
 
     # ── Route confirmed positives only ───────────────────────────────────────
-    sigmoid_root = out_dir / "Sigmoid"
+    sigmoid_root = out_dir / "Sigmoid Files"
     if sigmoid_root.exists():
         shutil.rmtree(sigmoid_root)
     sigmoid_root.mkdir(parents=True)
@@ -677,7 +677,7 @@ def run(args, log):
         key = f"{pdir}/{mdir}"
         routing[key] = routing.get(key, 0) + 1
 
-    log.info(f"Sigmoid/ folder              : {sigmoid_root}")
+    log.info(f"Sigmoid Files/ folder        : {sigmoid_root}")
     for k in sorted(routing):
         log.info(f"  {k:<32s} {routing[k]}")
     if unrouted:

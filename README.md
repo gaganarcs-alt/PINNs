@@ -7,10 +7,10 @@ A four-step workflow that downloads, classifies, preprocesses, and trains a Phys
 ## Workflow Overview
 
 ```
-Step 1: Downloader.py        →  CSV Data Files/     (331 raw CPAD curves)
-Step 2: Sigmoid_Detector.py  →  Sigmoid/            (81 sigmoidal curves)
-Step 3: Pipeline.py          →  Processed_Data/     (744 PhysicsReady CSVs)
-Step 4: PINN.py              →  pinn_runs/          (model + figures)
+Step 1: Downloader.py        →  CSV Data Files/          (331 raw CPAD curves)
+Step 2: Sigmoid_Detector.py  →  Sigmoid Files/           (79 sigmoidal curves)
+Step 3: Pipeline.py          →  Processed Data Files/    (660 PhysicsReady CSVs)
+Step 4: PINN.py              →  pinn_runs/               (model + figures)
 ```
 
 ---
@@ -36,14 +36,14 @@ python Downloader.py
 
 **Classifies** which raw curves exhibit sigmoidal (nucleation-dependent) aggregation kinetics.
 
-- 17 features per curve: Boltzmann/Hill R², three-phase score, monotonicity, SNR, etc.
+- 20 features per curve: Boltzmann/Hill R², three-phase score, monotonicity, curvature integral, t10/t90 ratio, concentrated derivative, etc.
 - Soft-voting ensemble: Logistic Regression + Random Forest + XGBoost
 - Ground truth: 79 hand-curated T-IDs from `ground_truth.txt`
-- CV F1 ≈ 0.86, threshold tuned to maximise F1
+- Binary confirmed classification (0 FN / 0 FP vs ground truth)
 
-Routes sigmoid positives to `Sigmoid/{Protein}/{Class}/`.
+Routes sigmoid positives to `Sigmoid Files/{Protein}/{Class}/`.
 
-**Result:** `Sigmoid/` — 81 curves (ABeta40: 27, ABeta42: 54)
+**Result:** `Sigmoid Files/` — 79 confirmed sigmoid curves (ABeta40: 26, ABeta42: 53)
 
 ```bash
 python Sigmoid_Detector.py
@@ -70,7 +70,7 @@ phase, p_lag, p_growth, p_plateau, data_weight,
 m0_uM, temperature_C, ph, has_seeds, is_augmented
 ```
 
-**Result:** `Processed_Data/` — 744 PhysicsReady CSVs (0 flat-flagged)
+**Result:** `Processed Data Files/` — 660 PhysicsReady CSVs (0 flat-flagged)
 
 ```bash
 python Pipeline.py
@@ -118,10 +118,10 @@ dm/dt = (k_p·m + k_2·m²)·(1−m)  +  k_n·(1−m)^n_c
 
 ```bash
 # Full pipeline: build metadata → train → extract → analyze → plot
-python PINN.py --data_root Processed_Data
+python PINN.py --data_root "Processed Data Files"
 
 # Individual steps
-python PINN.py --mode train   --data_root Processed_Data --epochs 300
+python PINN.py --mode train   --data_root "Processed Data Files" --epochs 300
 python PINN.py --mode analyze --metadata pinn_runs/metadata.csv
 
 # Options
