@@ -361,7 +361,7 @@ def process_file(path: Path, n_aug: int, cls: str,
 
 
 def main() -> None:
-    """Pre-scan for global stats, then single-pass process all files."""
+    """Pre-filter flat curves, compute clean global stats, then single-pass process all files."""
     if not INPUT_ROOT.is_dir():
         log.error("'%s' not found — run Sigmoid_Detector.py first.", INPUT_ROOT); raise SystemExit(1)
     if OUTPUT_ROOT.exists():
@@ -373,15 +373,36 @@ def main() -> None:
                        if d.is_dir() and d.name not in SKIP_INPUT_DIRS):
         log.info("── %s ──────────────────────", pdir.name)
         groups = collect_groups(pdir)
-        amap   = aug_counts(groups)
-        files  = ([(f, amap[f], "wild_type") for f in groups["wild_type"]] +
-                  [(f, amap[f], "mutated")   for f in groups["mutated"]])
+        all_files = ([(f, "wild_type") for f in groups["wild_type"]] +
+                     [(f, "mutated")   for f in groups["mutated"]])
+
+        # Pre-filter: exclude flat/unparseable curves before computing global stats
+        good, excl = [], []
+        for f, cls in all_files:
+            p = parse_csv(f)
+            if p and compute_snr(interpolate_xy(p[0], p[1])[1]) >= SNR_FLOOR:
+                good.append((f, cls))
+            else:
+                excl.append({"path": str(f), "class": cls})
+
+        if excl:
+            excl_path = OUTPUT_ROOT / pdir.name / "excluded.csv"
+            excl_path.parent.mkdir(parents=True, exist_ok=True)
+            pd.DataFrame(excl).to_csv(excl_path, index=False)
+            log.info("  Excluded (flat/unparseable): %d", len(excl))
+
+        good_groups = {
+            "wild_type": [f for f, c in good if c == "wild_type"],
+            "mutated":   [f for f, c in good if c == "mutated"],
+        }
+        amap  = aug_counts(good_groups)
+        files = [(f, amap[f], cls) for f, cls in good]
 
         ys_all = [yi for f, _, _ in files
                   for p in [parse_csv(f)] if p
                   for _, yi in [interpolate_xy(p[0], p[1])]]
         if ys_all:
-            cat = np.concatenate(ys_all)
+            cat      = np.concatenate(ys_all)
             g_median = float(np.median(cat))
             g_iqr    = max(float(np.subtract(*np.percentile(cat, [75, 25]))), EPS)
         else:
@@ -392,7 +413,7 @@ def main() -> None:
         for f, n_aug, cls in files:
             process_file(f, n_aug, cls, meta_rows, g_median, g_iqr)
 
-        meta_df = assign_splits(pd.DataFrame(meta_rows))
+        meta_df   = assign_splits(pd.DataFrame(meta_rows))
         meta_path = OUTPUT_ROOT / pdir.name / "metadata.csv"
         meta_path.parent.mkdir(parents=True, exist_ok=True)
         meta_df.to_csv(meta_path, index=False)
@@ -401,7 +422,7 @@ def main() -> None:
                  len(meta_df), int(meta_df["is_flat"].sum()),
                  *(int((meta_df["split"] == s).sum()) for s in ("train", "val", "test")))
 
-    log.info("=== Pipeline v22-minimal done — PhysicsReady=%d ===", total)
+    log.info("=== Pipeline done — PhysicsReady=%d ===", total)
 
 
 if __name__ == "__main__":
