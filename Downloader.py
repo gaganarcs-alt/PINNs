@@ -51,7 +51,6 @@ _UNI_TO_ASCII = {
 }
 
 def _safe(text: str) -> str:
-    """Return text with Unicode glyphs replaced by ASCII when needed."""
     if _UTF8_OK:
         return text
     for uni, asc in _UNI_TO_ASCII.items():
@@ -102,7 +101,6 @@ _DS_PROT_SEL_IDX = {"1": 1, "2": 0, "3": 2}
 
 _ENTRY_ID_STRICT_RE = re.compile(r"^([RTO])-(\d{4,6})$")
 
-# Thread-safe set of 404 IDs accumulated during download_all
 _404_IDS: set  = set()
 _404_LOCK       = threading.Lock()
 
@@ -125,35 +123,10 @@ _DS_KEY_TO_PREFIX = {v: k for k, v in _PREFIX_TO_DS_KEY.items()}
 
 
 class EntryIDError(ValueError):
-    """Raised when an entry ID does not conform to the [R|T|O]-XXXX format."""
+    pass
 
 
 def classify_entry_id(eid: str) -> dict:
-    """
-    Validate and classify a single entry ID string.
-
-    Parameters
-    ----------
-    eid : str
-        A raw entry ID such as 'T-0042', 'R-0010', 'O-0003'.
-
-    Returns
-    -------
-    dict with keys:
-        - 'id'       : str  — the original ID
-        - 'prefix'   : str  — 'R', 'T', or 'O'
-        - 'number'   : str  — zero-padded digit suffix
-        - 'type'     : str  — human-readable category label
-        - 'ds_key'   : str  — corresponding DATASETS key ('1', '2', or '3')
-        - 'is_kagg'  : bool — True only for R- IDs
-        - 'is_time'  : bool — True only for T- IDs
-        - 'is_other' : bool — True only for O- IDs
-
-    Raises
-    ------
-    EntryIDError
-        If the ID does not match the expected format [R|T|O]-XXXX.
-    """
     m = _ENTRY_ID_STRICT_RE.match(eid.strip())
     if not m:
         raise EntryIDError(
@@ -174,22 +147,6 @@ def classify_entry_id(eid: str) -> dict:
 
 
 def classify_entry_ids(eids: list) -> dict:
-    """
-    Classify and partition a list of entry IDs by type.
-
-    Parameters
-    ----------
-    eids : list of str
-
-    Returns
-    -------
-    dict with keys:
-        - 'kagg'    : list[str] — R- IDs (Aggregation Rates)
-        - 'time'    : list[str] — T- IDs (Time-dependent)
-        - 'other'   : list[str] — O- IDs (Other experiments)
-        - 'invalid' : list[str] — IDs that failed validation (never raises)
-        - 'by_id'   : dict[str, dict] — full classify_entry_id result per valid ID
-    """
     result: dict = {"kagg": [], "time": [], "other": [], "invalid": [], "by_id": {}}
     for eid in eids:
         try:
@@ -207,19 +164,6 @@ def classify_entry_ids(eids: list) -> dict:
 
 
 def assert_id_type(eid: str, expected_prefix: str) -> None:
-    """
-    Assert that a specific entry ID belongs to the expected type.
-
-    Parameters
-    ----------
-    eid             : str — e.g. 'T-0042'
-    expected_prefix : str — one of 'R', 'T', 'O'
-
-    Raises
-    ------
-    EntryIDError
-        If the ID is invalid or does not match the expected prefix.
-    """
     info = classify_entry_id(eid)
     if info["prefix"] != expected_prefix:
         raise EntryIDError(
@@ -388,7 +332,6 @@ def _get_protein_selects_js(driver):
     except Exception: return []
 
 def load_proteins_for_dataset(driver, ds_key):
-    """Returns (text_list, opts_list_with_values)"""
     prot_selects = _get_protein_selects_js(driver)
     if not prot_selects:
         return [], []
@@ -482,7 +425,6 @@ def ask_method():
 
 
 def _extract_ids(html, driver=None):
-    """Return a set of full ID strings like 'T-0042', 'R-0010', 'O-0003'."""
     ids = set()
 
     soup = BeautifulSoup(html, "html.parser")
@@ -535,12 +477,6 @@ def _extract_ids(html, driver=None):
 
 
 def _wait_for_results(driver, timeout=RESULT_WAIT_TIMEOUT):
-    """
-    Poll until either:
-    (a) A valid entry ID appears in the page source, OR
-    (b) A 'no results' / 'no records' message appears.
-    Scrolls periodically to trigger lazy rendering.
-    """
     print("  ⏳  Waiting for results table to render...")
     end = time.time() + timeout
     attempt = 0
@@ -581,7 +517,6 @@ def _page_has_no_results(html):
 
 
 def _set_dataset(driver, ds_key):
-    """Pick the dataset <select> whose options match DATASETS[ds_key]."""
     if not ds_key:
         return
     ds_text = DATASETS[ds_key]
@@ -608,8 +543,6 @@ def _set_dataset(driver, ds_key):
 
 
 def _set_protein(driver, ds_key, protein_info):
-    """Use a JS positional approach to set the protein <select> element.
-    Matches by option value first (most reliable), then by visible text."""
     if not protein_info:
         return
     protein_name, protein_val = protein_info
@@ -653,7 +586,6 @@ def _set_protein(driver, ds_key, protein_info):
 
 
 def _set_checkbox_group(driver, selection, lookup_dict, all_names):
-    """Tick exactly `selection` (or all if None). Falls back to label match."""
     if selection:
         _untick_all(driver, all_names)
         if not _tick(driver, lookup_dict.get(selection, "")):
@@ -664,7 +596,6 @@ def _set_checkbox_group(driver, selection, lookup_dict, all_names):
 
 
 def _click_submit(driver):
-    """Try every plausible submit-button selector; fall back to JS form.submit()."""
     for css in ("input[type='submit']", "button[type='submit']",
                 "input[value*='Submit']", "input[value*='Search']", "button.submit"):
         try:
@@ -681,11 +612,6 @@ def _click_submit(driver):
 
 
 def fill_and_submit(driver, ds_key, protein_info, mutation, method):
-    """Load the form, set every field, submit, wait for the results table.
-
-    protein_info: None, OR (protein_name_str, option_value_str)
-    Returns the rendered HTML on success, or None on any failure.
-    """
     print("  Loading form...")
     driver.get(KINETICS_URL)
 
@@ -726,12 +652,6 @@ def fill_and_submit(driver, ds_key, protein_info, mutation, method):
 
 
 def _probe_for_ids(driver, html, max_retries=5):
-    """
-    If initial extraction found nothing, try harder:
-    - Re-scroll the page multiple times
-    - Wait up to max_retries * 5 seconds more
-    - Read page source fresh each time
-    """
     ids = _extract_ids(html, driver)
     if ids:
         return ids, html
@@ -876,8 +796,6 @@ def _make_session(driver=None):
 
 
 def _make_worker_session(base_sess):
-    """Create an independent requests.Session for a parallel download worker.
-    Copies retry config and cookies from base_sess so authentication carries over."""
     s = requests.Session()
     s.mount("https://", HTTPAdapter(max_retries=Retry(
         total=HTTP_RETRY_TOTAL, backoff_factor=HTTP_BACKOFF,
@@ -891,7 +809,6 @@ def _make_worker_session(base_sess):
 
 
 def _dl_one(sess, eid):
-    """Download one entry CSV with retry on network timeout or server error."""
     url = DOWNLOAD_URL.format(eid=eid)
     for attempt in range(DL_MAX_RETRIES):
         wait = DL_RETRY_BACKOFF ** attempt
@@ -925,13 +842,6 @@ def _dl_one(sess, eid):
 
 
 def download_all(sess, entry_ids, force=False, n_workers=3):
-    """Download entry CSVs with optional parallelism, tqdm progress, and manifest.
-
-    Parameters
-    ----------
-    force     : re-download even when a valid file already exists
-    n_workers : parallel download threads (default 3; use 1 to disable)
-    """
     from concurrent.futures import ThreadPoolExecutor
 
     DOWNLOAD_DIR.mkdir(exist_ok=True)
@@ -941,7 +851,6 @@ def download_all(sess, entry_ids, force=False, n_workers=3):
     failed = []
     lock   = threading.Lock()
 
-    # Optional tqdm progress bar (already in requirements.txt)
     try:
         from tqdm import tqdm
         pbar = tqdm(total=total, unit="file", ncols=80, desc="Downloading")
@@ -952,7 +861,6 @@ def download_all(sess, entry_ids, force=False, n_workers=3):
         dest = DOWNLOAD_DIR / f"{eid}.csv"
         worker_sess = _make_worker_session(sess)
 
-        # Skip if a valid file already exists (unless --force)
         if not force and dest.exists():
             try:
                 if _valid_csv(dest.read_text("utf-8")):
@@ -990,7 +898,6 @@ def download_all(sess, entry_ids, force=False, n_workers=3):
     print(f"  ✅  {len(saved)}/{total} files  "
           f"({new_ct} new, {len(cached)} cached, {len(failed)} failed)   ")
 
-    # Write download manifest (JSON)
     manifest = {
         "total": total,
         "saved": len(saved),
@@ -1007,7 +914,6 @@ def download_all(sess, entry_ids, force=False, n_workers=3):
     except Exception as e:
         print(f"  ⚠  Manifest write failed: {e}")
 
-    # Write missing IDs file (separate from main log)
     if _404_IDS:
         missing_path = DOWNLOAD_DIR / "missing_ids.txt"
         try:

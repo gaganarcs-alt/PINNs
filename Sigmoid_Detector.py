@@ -16,7 +16,6 @@ from sklearn.model_selection import StratifiedKFold, train_test_split
 
 import joblib
 
-                                                                                 
 try:
     import shap
     HAS_SHAP = True
@@ -39,14 +38,12 @@ PLATEAU_MAX_STD  = 0.12
 MIN_RISE_DELTA   = 0.40
 MIN_LAG_PLATEAU_JUMP = 0.55
 
-                                                                       
 Y_PERCENTILE_LO = 2
 Y_PERCENTILE_HI = 98
 
 MIN_CURVE_POINTS = 6
 MODEL_CACHE_PATH = ".sigmoid_model_cache.joblib"
 
-                                   
 HELDOUT_FRACTION   = 0.20
 EVAL_SEEDS         = (42, 0, 1, 7, 13)
 TUNED_HYPERPARAMS  = {
@@ -57,7 +54,6 @@ TUNED_HYPERPARAMS  = {
     "xgb_max_depth":  4,
     "xgb_lr":         0.05,
 }
-                                                                                 
 GRID = {
     "lr_C":           [0.5, 1.0, 2.0],
     "rf_max_depth":   [6, 8, 10],
@@ -74,16 +70,13 @@ FEATURE_NAMES = [
     "plateau_high", "plateau_flatness",
     "smoothness", "auc_balance",
     "n_points", "lag_fraction",
-    # New discriminative features
-    "curvature_integral",      # |d²y/dt²| integral — high for sharp sigmoid transition
-    "t10_t90_ratio",           # t₁₀/t₉₀ — high ratio signals clear lag phase
-    "concentrated_derivative", # 1 − entropy(dy/dt) — high = peaked rise (sigmoid)
+    "curvature_integral",
+    "t10_t90_ratio",
+    "concentrated_derivative",
 ]
 
 
 def load_ground_truth(path: Path) -> set:
-    """Read T-IDs from a labels file; supports comma-separated lists,
-    'Label - 239, 241, ...' format, and # comments."""
     if not path.is_file():
         return set()
     ids = set()
@@ -98,9 +91,6 @@ def load_ground_truth(path: Path) -> set:
 
 
 def load_curve(path: Path):
-    """Load (time, intensity) and metadata from a CPAD-format CSV.
-    The CPAD format stores arrays as comma-separated strings in the
-    'value' (time) and 'yvalue' (fluorescence) columns."""
     try:
         rows = list(csv.DictReader(open(path)))
     except Exception:
@@ -125,8 +115,6 @@ def load_curve(path: Path):
 
 
 def normalize(t, y):
-    """Map t -> [0,1] linearly; y -> [0,1] using robust percentiles
-    so single-point outliers don't dominate the y-scaling."""
     t_n = (t - t.min()) / (t.max() - t.min() + 1e-12)
     y_lo, y_hi = np.percentile(y, Y_PERCENTILE_LO), np.percentile(y, Y_PERCENTILE_HI)
     if y_hi - y_lo < 1e-12:
@@ -145,7 +133,6 @@ def _r2(model_fn, t, y, p0, bounds):
 
 
 def fit_sigmoid_r2(t, y):
-    """Boltzmann sigmoid fit quality (high = sigmoid-like)."""
     A0 = float(y[: max(2, len(y)//5)].mean())
     K0 = float(y[-max(2, len(y)//5):].mean())
     t0 = float(t[np.argmin(np.abs(y - (A0 + K0)/2.0))])
@@ -158,7 +145,6 @@ def fit_sigmoid_r2(t, y):
 
 
 def fit_linear_r2(t, y):
-    """Linear fit quality (high = NOT sigmoid; this is a negative signal)."""
     try:
         p = np.polyfit(t, y, 1)
         ss_res = np.sum((y - np.polyval(p, t)) ** 2)
@@ -169,7 +155,6 @@ def fit_linear_r2(t, y):
 
 
 def fit_exp_r2(t, y):
-    """Exponential fit quality (high = pure exp growth, NOT sigmoid)."""
     return _r2(
         lambda t, a, b, c: a * np.exp(b * t) + c,
         t, y, [0.1, 1.0, float(y[0])],
@@ -178,7 +163,6 @@ def fit_exp_r2(t, y):
 
 
 def fit_hill_r2(t, y):
-    """Hill function fit quality (alternative sigmoid form)."""
     return _r2(
         lambda t, K, n, A, B: A + (B - A) * (t**n) / (K**n + t**n + 1e-12),
         t + 1e-6, y, [0.5, 4.0, 0.0, 1.0],
@@ -187,9 +171,6 @@ def fit_hill_r2(t, y):
 
 
 def three_phase_score(t, y):
-    """Brute-force search for the best lag-rise-plateau partition.
-    Returns a score in [0,1] reflecting how clearly a 3-phase structure exists.
-    Thresholds are defined in the CONFIGURATION block at the top of this file."""
     n = len(y)
     if n < 9:
         return 0.0
@@ -211,7 +192,6 @@ def three_phase_score(t, y):
 
 
 def derivative_features(t, y):
-    """Peakedness and t-symmetry of the rise (sigmoid: peaked + centered)."""
     if len(y) < 7:
         return 0.0, 0.0
     y_s = np.convolve(y, np.ones(3)/3.0, mode="same")
@@ -224,15 +204,11 @@ def derivative_features(t, y):
 
 
 def lag_fraction(t, y, threshold=0.10):
-    """Fraction of normalized duration spent below 10% of full rise."""
     below = t[y < threshold]
     return float(below.max()) if len(below) else 0.0
 
 
 def curvature_integral(t: np.ndarray, y: np.ndarray) -> float:
-    """Integral of |d²y/dt²| over the normalised curve.
-    High for sigmoidal (sharp, concentrated transition);
-    low for monotone exponential or flat/noisy curves."""
     if len(y) < 7:
         return 0.0
     y_s = np.convolve(y, np.ones(3) / 3.0, mode="same")
@@ -243,10 +219,6 @@ def curvature_integral(t: np.ndarray, y: np.ndarray) -> float:
 
 def t10_t90_ratio(t: np.ndarray, y: np.ndarray,
                   lo: float = 0.10, hi: float = 0.90) -> float:
-    """Ratio t₁₀/t₉₀ in normalised time.
-    A nucleation-dependent sigmoid has a clear lag phase, so the curve
-    first crosses 10 % relatively late → high ratio (> 0.5).
-    A pure monotone rise crosses 10 % early → low ratio (< 0.2)."""
     idx_lo = np.where(y >= lo)[0]
     idx_hi = np.where(y >= hi)[0]
     if len(idx_lo) == 0 or len(idx_hi) == 0:
@@ -258,9 +230,6 @@ def t10_t90_ratio(t: np.ndarray, y: np.ndarray,
 
 
 def concentrated_derivative(t: np.ndarray, y: np.ndarray) -> float:
-    """1 − normalised Shannon entropy of the clipped positive derivative.
-    High (→ 1) = peaked, concentrated rise (sigmoid-like);
-    low (→ 0) = spread / flat / noisy."""
     if len(y) < 7:
         return 0.0
     y_s = np.convolve(y, np.ones(3) / 3.0, mode="same")
@@ -277,18 +246,14 @@ def concentrated_derivative(t: np.ndarray, y: np.ndarray) -> float:
 
 def _is_all_plateau(t: np.ndarray, y: np.ndarray,
                     thresh: float = 0.01) -> bool:
-    """Detect curves with negligible dynamic range (CV < thresh).
-    These are flat measurements (fully aggregated before recording, or
-    no aggregation at all) and cannot show a sigmoidal transition."""
     mean_y = float(np.abs(y).mean())
     if mean_y < 1e-9:
-        return False   # all-zero: not a plateau, let classifier decide
+        return False
     cv = float(y.std() / mean_y)
     return cv < thresh
 
 
 def extract_features(t, y) -> np.ndarray:
-    """Return the 17-element feature vector defined in FEATURE_NAMES."""
     tn, yn = normalize(t, y)
     n = len(yn)
     head = yn[: max(2, n//6)]
@@ -324,7 +289,6 @@ def extract_features(t, y) -> np.ndarray:
 
 
 def _fit_ensemble(X, y, seed):
-    """Fit LR + RF (+ optional XGBoost) on (X, y) and return the trained components."""
     sc = StandardScaler().fit(X)
     lr = LogisticRegression(
         C=1.0, class_weight="balanced", max_iter=1000, random_state=seed,
@@ -346,7 +310,6 @@ def _fit_ensemble(X, y, seed):
 
 
 def predict_proba(model, X):
-    """Soft-voting average of LR + RF + (optional) XGBoost probabilities."""
     p = model["lr"].predict_proba(model["scaler"].transform(X))[:, 1]
     p = p + model["rf"].predict_proba(X)[:, 1]
     if model.get("xgb") is not None:
@@ -355,7 +318,6 @@ def predict_proba(model, X):
 
 
 def _best_f1_threshold(proba, y):
-    """Sweep thresholds in [0.05, 0.95] and return the F1-maximizing one."""
     best = {"thr": 0.5, "f1": 0.0, "prec": 0.0, "rec": 0.0}
     for thr in np.linspace(0.05, 0.95, 91):
         pred = (proba >= thr).astype(int)
@@ -372,7 +334,6 @@ def _best_f1_threshold(proba, y):
 
 
 def train_ensemble(X, y, seed=42):
-    """5-fold stratified CV for honest threshold tuning, then refit on full data."""
     skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=seed)
     oof = np.zeros(len(y))
     for tr, te in skf.split(X, y):
@@ -385,7 +346,6 @@ def train_ensemble(X, y, seed=42):
 
 
 def _data_fingerprint(X, y, seed):
-    """Stable hash of training inputs; used to invalidate the cache when data changes."""
     h = hashlib.sha256()
     h.update(np.ascontiguousarray(X).tobytes())
     h.update(np.ascontiguousarray(y).tobytes())
@@ -394,8 +354,6 @@ def _data_fingerprint(X, y, seed):
 
 
 def train_or_load_ensemble(X, y, seed=42, cache_path=MODEL_CACHE_PATH, log=None):
-    """Train the ensemble, or reuse a cached model if (features + labels +
-    seed) are unchanged. Saves ~30s on subsequent runs."""
     fp = _data_fingerprint(X, y, seed)
     cache_file = Path(cache_path)
 
@@ -424,8 +382,6 @@ def train_or_load_ensemble(X, y, seed=42, cache_path=MODEL_CACHE_PATH, log=None)
 
 
 def evaluate_heldout(X, y, seed=42, test_frac=HELDOUT_FRACTION):
-    """Train on a stratified train split; report metrics on a held-out
-    test split that was never used for training or threshold tuning."""
     X_tr, X_te, y_tr, y_te = train_test_split(
         X, y, test_size=test_frac, stratify=y, random_state=seed,
     )
@@ -444,8 +400,6 @@ def evaluate_heldout(X, y, seed=42, test_frac=HELDOUT_FRACTION):
 
 
 def evaluate_multiseed(X, y, seeds=EVAL_SEEDS, test_frac=HELDOUT_FRACTION):
-    """Run evaluate_heldout over multiple seeds; return per-seed runs and
-    a mean/std summary for each metric."""
     runs = [evaluate_heldout(X, y, seed=s, test_frac=test_frac) for s in seeds]
     keys = ("f1", "prec", "rec", "thr")
     summary = {}
@@ -456,9 +410,6 @@ def evaluate_multiseed(X, y, seeds=EVAL_SEEDS, test_frac=HELDOUT_FRACTION):
 
 
 def grid_search(X, y, seed=42, log=None):
-    """Documented hyperparameter grid search (CV F1).
-    Returns (params, cv_f1) of the best combination. Does NOT modify
-    the production model."""
     best = {"f1": -1.0, "params": None}
     combos = [
         {"lr_C": c, "rf_max_depth": rd, "xgb_max_depth": xd, "xgb_lr": xlr}
@@ -504,8 +455,6 @@ def grid_search(X, y, seed=42, log=None):
 
 
 def shap_feature_attribution(model, X, top_k=5):
-    """Return mean |SHAP value| per feature (top_k only) using the RF
-    component. Handles both legacy (list) and new (3D array) SHAP APIs."""
     if not HAS_SHAP:
         return None
     try:
@@ -523,15 +472,13 @@ def shap_feature_attribution(model, X, top_k=5):
 
 
 def get_subfolder(record):
-    """Decide which subfolder a CSV belongs in (mirrors Data.zip layout):
-        ABeta40 / ABeta42  ->  Wild_type / Single_Mutation / Double_Mutation."""
     protein = (record.get("protein") or "").lower()
     mtype   = (record.get("mutation_type") or "").strip().lower()
     mut     = (record.get("mutation") or "").strip().lower()
 
-    if "abeta40" in protein or "abeta 40" in protein or "a\u03b240" in protein:
+    if "abeta40" in protein or "abeta 40" in protein or "aβ40" in protein:
         protein_dir = "ABeta40"
-    elif "abeta42" in protein or "abeta 42" in protein or "a\u03b242" in protein:
+    elif "abeta42" in protein or "abeta 42" in protein or "aβ42" in protein:
         protein_dir = "ABeta42"
     else:
         return None
@@ -562,7 +509,6 @@ def run(args, log):
     csv_files = sorted(p for p in in_dir.iterdir() if p.suffix == ".csv")
     log.info(f"CSV files found              : {len(csv_files)}")
 
-    # Load curves; early-reject all-plateau (zero dynamic range) curves
     records, plateau_skipped = [], []
     for path in csv_files:
         rec = load_curve(path)
@@ -638,7 +584,6 @@ def run(args, log):
     preds = (proba >= threshold).astype(int)
     log.info(f"Predicted sigmoids           : {int(preds.sum())}")
 
-    # ── Disagreement report vs ground truth ─────────────────────────────────
     gt_in_data = sum(1 for r in records if r["id"] in gt)
     false_negs = sorted(r["id"] for r, p in zip(records, preds)
                         if r["id"] in gt and p == 0)
@@ -656,7 +601,6 @@ def run(args, log):
                  f"{', '.join(false_pos[:8])}"
                  + (" …" if len(false_pos) > 8 else ""))
 
-    # ── Route confirmed positives only ───────────────────────────────────────
     sigmoid_root = out_dir / "Sigmoid Files"
     if sigmoid_root.exists():
         shutil.rmtree(sigmoid_root)
@@ -701,7 +645,6 @@ def parse_args():
                    help="ignore the cached model and retrain from scratch")
     p.add_argument("--seed", type=int, default=42, help="random seed")
     p.add_argument("--quiet", action="store_true", help="suppress console output")
-                                                                             
     p.add_argument("--heldout", action="store_true",
                    help="report held-out test-set metrics (single seed)")
     p.add_argument("--multiseed", action="store_true",
@@ -714,7 +657,6 @@ def parse_args():
 
 
 def make_logger(quiet=False):
-    """Tiny logger: prints to stdout unless quiet."""
     class _L:
         def info(self, msg):
             if not quiet:
