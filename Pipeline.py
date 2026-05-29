@@ -370,7 +370,7 @@ def aug_counts(groups: dict[str, list[Path]]) -> dict[Path, int]:
     return aug
 
 
-def process_file(path: Path, n_aug: int, cls: str, meta_rows: list[dict]) -> int:
+def process_file(path: Path, n_aug: int, cls: str, meta_rows: list[dict], snr_ref: float = 1.0) -> int:
     parsed = parse_csv(path)
     if parsed is None:
         return 0
@@ -404,6 +404,10 @@ def process_file(path: Path, n_aug: int, cls: str, meta_rows: list[dict]) -> int
         dm, d2 = compute_derivatives(xi, mg, probs)
         n = len(xi); tnorm = (xi - xi.min()) / (xi.max() - xi.min() + EPS)
         def F(v): return np.full(n, round(v, 4) if np.isfinite(v) else float("nan"))
+        snr_val = snr if np.isfinite(snr) else snr_ref
+        snr_factor = float(np.sqrt(np.clip(snr_val / (snr_ref + EPS), 0.5, 2.0)))
+        base_weight = 0.85 if is_aug else 1.0
+        dw = round(base_weight * snr_factor, 6)
         out_path = out_base / f"{s}.csv"
         out_path.parent.mkdir(parents=True, exist_ok=True)
         pd.DataFrame({
@@ -412,7 +416,7 @@ def process_file(path: Path, n_aug: int, cls: str, meta_rows: list[dict]) -> int
             "d2m_dt2": np.round(d2, 8), "phase": phases,
             "p_lag": np.round(probs[:,0], 4), "p_growth": np.round(probs[:,1], 4),
             "p_plateau": np.round(probs[:,2], 4),
-            "data_weight": np.full(n, 0.85 if is_aug else 1.0),
+            "data_weight": np.full(n, dw),
             "m0_uM": F(m0), "temperature_C": F(temp), "ph": F(ph),
             "has_seeds": np.full(n, int(seeds), dtype=int),
             "is_augmented": np.full(n, int(is_aug), dtype=int),
@@ -445,19 +449,24 @@ def main() -> None:
         groups = collect_groups(pdir)
         all_files = ([(f, "wild_type") for f in groups["wild_type"]] +
                      [(f, "mutated") for f in groups["mutated"]])
-        good, excl = [], []
+        good, excl, _snrs = [], [], []
         for f, cls in all_files:
             p = parse_csv(f)
             if not p:
                 excl.append({"path": str(f), "class": cls, "reason": "unparseable"}); continue
             _, yi = interpolate_xy(p[0], p[1])
             m0 = _sf(_conc(str(p[3].get("protein_concentration", ""))), float("nan"))
-            if compute_snr(yi) < SNR_FLOOR or not has_sigmoid_rise(yi):
+            snr_i = compute_snr(yi)
+            if snr_i < SNR_FLOOR or not has_sigmoid_rise(yi):
                 excl.append({"path": str(f), "class": cls, "reason": "flat"})
             elif not np.isfinite(m0):
                 excl.append({"path": str(f), "class": cls, "reason": "missing_concentration"})
             else:
                 good.append((f, cls))
+                if np.isfinite(snr_i):
+                    _snrs.append(snr_i)
+        snr_ref = float(np.median(_snrs)) if _snrs else 1.0
+        log.info("  SNR ref (median): %.1f  n=%d", snr_ref, len(_snrs))
         if excl:
             excl_path = OUTPUT_ROOT / pdir.name / "excluded.csv"
             excl_path.parent.mkdir(parents=True, exist_ok=True)
@@ -471,7 +480,7 @@ def main() -> None:
         files = [(f, amap[f], cls) for f, cls in good]
         meta_rows: list[dict] = []
         for f, n_aug, cls in files:
-            total += process_file(f, n_aug, cls, meta_rows)
+            total += process_file(f, n_aug, cls, meta_rows, snr_ref)
         meta_df = assign_splits(pd.DataFrame(meta_rows))
         meta_path = OUTPUT_ROOT / pdir.name / "metadata.csv"
         meta_path.parent.mkdir(parents=True, exist_ok=True)
