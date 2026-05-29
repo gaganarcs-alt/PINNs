@@ -8,12 +8,8 @@ import numpy as np
 import pandas as pd
 from scipy.interpolate import PchipInterpolator
 from scipy.linalg import lstsq
-
-try:
-    import ruptures as rpt
-    HAS_RUPTURES = True
-except ImportError:
-    HAS_RUPTURES = False
+from scipy.optimize import curve_fit
+from scipy.signal import savgol_filter
 
 warnings.filterwarnings("ignore", category=RuntimeWarning)
 
@@ -164,36 +160,125 @@ def compute_snr(y):
     return float((y.max() - bl) / (1.4826 * mad)) if mad > EPS else float("nan")
 
 
+def _smooth_sg(y):
+    n = len(y)
+    w = max(5, int(n * 0.12))
+    if w % 2 == 0:
+        w += 1
+    w = min(w, n - 2 if n > 5 else n)
+    if w < 5 or w >= n:
+        k = min(3, max(1, n // 3))
+        return np.convolve(y, np.ones(k) / k, mode="same")
+    try:
+        return savgol_filter(y, window_length=w, polyorder=min(3, w - 1))
+    except Exception:
+        k = min(3, max(1, n // 3))
+        return np.convolve(y, np.ones(k) / k, mode="same")
+
+
+def _logistic(t, L, k, t0):
+    return L / (1.0 + np.exp(-k * (t - t0)))
+
+
+def _gompertz(t, L, k, t0):
+    return L * np.exp(-np.exp(-k * (t - t0)))
+
+
+def _richards(t, L, k, t0, nu):
+    nu = max(float(nu), 1e-6)
+    return L / (1.0 + nu * np.exp(-k * (t - t0))) ** (1.0 / nu)
+
+
+def _fit_sigmodel(x, y, model):
+    yn = y / (float(y.max()) + EPS)
+    xr = float(x[-1] - x[0]) + EPS
+    L0 = float(np.clip(yn[-max(1, len(yn) // 10):].mean(), 0.5, 1.5))
+    half_idx = int(np.argmin(np.abs(yn - 0.5 * L0)))
+    t0 = float(x[half_idx]); k0 = 4.0 / xr
+    try:
+        if model == "logistic":
+            popt, _ = curve_fit(_logistic, x, yn, p0=[L0, k0, t0],
+                bounds=([0.3, 1e-3, x.min()], [1.5, 100.0 / xr, x.max()]), maxfev=2000)
+            yhat = _logistic(x, *popt)
+        elif model == "gompertz":
+            popt, _ = curve_fit(_gompertz, x, yn, p0=[L0, k0, t0],
+                bounds=([0.3, 1e-3, x.min()], [1.5, 100.0 / xr, x.max()]), maxfev=2000)
+            yhat = _gompertz(x, *popt)
+        elif model == "richards":
+            popt, _ = curve_fit(_richards, x, yn, p0=[L0, k0, t0, 1.0],
+                bounds=([0.3, 1e-3, x.min(), 0.1], [1.5, 100.0 / xr, x.max(), 10.0]), maxfev=3000)
+            yhat = _richards(x, *popt)
+        else:
+            return None, 0.0
+        ss_res = float(np.sum((yn - yhat) ** 2))
+        ss_tot = float(np.sum((yn - yn.mean()) ** 2)) + EPS
+        return popt, float(np.clip(1.0 - ss_res / ss_tot, 0.0, 1.0))
+    except Exception:
+        return None, 0.0
+
+
+def _fit_best_model(x, y):
+    scale = float(y.max()) + EPS
+    best_r2, best_ym = 0.0, None
+    for name in ("logistic", "gompertz", "richards"):
+        params, r2 = _fit_sigmodel(x, y, name)
+        if r2 > best_r2 and params is not None:
+            best_r2 = r2
+            if name == "logistic":
+                best_ym = _logistic(x, *params) * scale
+            elif name == "gompertz":
+                best_ym = _gompertz(x, *params) * scale
+            else:
+                best_ym = _richards(x, *params) * scale
+    return best_ym, best_r2
+
+
+def _derivative_landmarks(n, dy):
+    floor = max(3, n // 20)
+    dm_max = float(dy.max())
+    if dm_max <= EPS:
+        return n // 3, 2 * n // 3
+    t_peak = int(np.clip(np.argmax(dy), floor, n - floor - 1))
+    above = np.where(dy[:t_peak + 1] >= 0.10 * dm_max)[0]
+    lag_end = int(above[0]) if len(above) else floor
+    below = np.where(dy[t_peak:] <= 0.10 * dm_max)[0]
+    plat_beg = (t_peak + int(below[0])) if len(below) else 2 * n // 3
+    return int(np.clip(lag_end, floor, t_peak)), int(np.clip(plat_beg, t_peak + floor, n - floor))
+
+
+def _soft_probs_kinetic(n, lag_end, plat_beg, sharpness):
+    idx = np.arange(n, dtype=float)
+    p_not_lag = 1.0 / (1.0 + np.exp(-sharpness * (idx - lag_end)))
+    p_plat = 1.0 / (1.0 + np.exp(-sharpness * (idx - plat_beg)))
+    p_lag = 1.0 - p_not_lag
+    p_growth = p_not_lag * (1.0 - p_plat)
+    stk = np.stack([p_lag, p_growth, p_plat], axis=1)
+    stk /= np.maximum(stk.sum(axis=1, keepdims=True), EPS)
+    return stk
+
+
 def detect_phases(x, y):
     n = len(y); floor = max(3, n // 20)
-    if HAS_RUPTURES:
-        try:
-            k = max(3, n // 20)
-            ys = np.convolve(y, np.ones(k)/k, mode="same")
-            pen = max(float(ys.std()) * 2.0, float(ys.max()-ys.min()) * 0.05, 1.0)
-            bkps = sorted(b for b in rpt.Pelt(model="rbf", min_size=3)
-                          .fit(ys.reshape(-1,1)).predict(pen=pen) if b < n)
-            if len(bkps) < 2:
-                bkps = sorted(b for b in rpt.Binseg(model="l2")
-                              .fit(ys.reshape(-1,1)).predict(n_bkps=2) if b < n)
-            lag_end = int(bkps[0]) if bkps else n // 3
-            plat_beg = int(bkps[1]) if len(bkps) >= 2 else 2 * n // 3
-        except Exception:
-            lag_end, plat_beg = n // 3, 2 * n // 3
-    else:
-        dy = np.gradient(y, x); dm = float(dy.max())
-        lag_end = int((dy < 0.10*dm).nonzero()[0][0]) if dm > EPS and (dy < 0.10*dm).any() else n//3
-        plat_beg = int((dy < 0.05*dm).nonzero()[0][-1]) if dm > EPS and (dy < 0.05*dm).any() else 2*n//3
-    lag_end = max(floor, min(lag_end, n - 2*floor))
-    plat_beg = max(lag_end + floor, min(plat_beg, n - floor))
+    ys = _smooth_sg(y)
+    dy = np.maximum(np.gradient(ys, x), 0.0)
+    lag_end, plat_beg = _derivative_landmarks(n, dy)
+    ym, r2 = _fit_best_model(x, y)
+    if ym is not None and r2 >= 0.92:
+        ym_dy = np.maximum(np.gradient(_smooth_sg(ym), x), 0.0)
+        m_lag, m_plat = _derivative_landmarks(n, ym_dy)
+        alpha = float(np.clip((r2 - 0.92) / 0.08, 0.0, 1.0))
+        lag_end = int(round((1.0 - alpha) * lag_end + alpha * m_lag))
+        plat_beg = int(round((1.0 - alpha) * plat_beg + alpha * m_plat))
+    lag_end = int(np.clip(lag_end, floor, n - 2 * floor))
+    plat_beg = int(np.clip(plat_beg, lag_end + floor, n - floor))
     phases = np.empty(n, dtype=int)
     phases[:lag_end] = 0; phases[lag_end:plat_beg] = 1; phases[plat_beg:] = 2
-    idx = np.arange(n, dtype=float); sig = max(float(n) * 0.10, float(floor))
-    def G(mu): return np.exp(-0.5 * ((idx - mu) / sig) ** 2)
-    pl, pg, pp = G(lag_end/2.0), G((lag_end+plat_beg)/2.0), G((plat_beg+n)/2.0)
-    pl[:lag_end] *= 2.0; pg[lag_end:plat_beg] *= 2.0; pp[plat_beg:] *= 2.0
-    stk = np.stack([pl, pg, pp], axis=1)
-    stk /= np.maximum(stk.sum(axis=1, keepdims=True), EPS)
+    dm_max = float(dy.max()) + EPS
+    t_peak = int(np.argmax(dy))
+    below_half = np.where(dy[t_peak:] < 0.5 * dm_max)[0]
+    rise_right = (int(t_peak + below_half[0]) - lag_end) if len(below_half) else max(plat_beg - lag_end, 2)
+    sharpness = float(np.clip(4.0 / max(rise_right, 2), 0.10, 1.0))
+    stk = _soft_probs_kinetic(n, lag_end, plat_beg, sharpness)
     return phases, stk, lag_end, plat_beg
 
 
