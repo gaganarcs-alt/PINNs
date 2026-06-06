@@ -362,18 +362,19 @@ PINNs_Output/
 
 ## Biological Interpretation
 
-The `bio_group_stats.csv` file reports Welch t-tests comparing each
-mutation group to its wild-type reference:
+The `bio_group_stats.csv` file reports Mann–Whitney U tests comparing each
+mutation group to its wild-type reference (`****` p<0.0001, `***` p<0.001,
+`**` p<0.01, `*` p<0.05, `ns` not significant):
 
 | Group | Feature | *p*-value | Significance |
 |---|---|---|---|
-| Aβ40 Single | max_slope | 5.8 × 10⁻⁴ | ** |
+| Aβ40 Single | max_slope | 5.8 × 10⁻⁴ | *** |
 | Aβ40 Single | k_n | 7.9 × 10⁻³ | ** |
-| Aβ42 Single | lag_time | 5.1 × 10⁻¹¹ | ** |
-| Aβ42 Single | k_n | 1.5 × 10⁻¹⁰ | ** |
-| Aβ42 Double | lag_time | 5.6 × 10⁻¹⁰ | ** |
-| Aβ42 Double | k_n | 2.4 × 10⁻¹⁰ | ** |
-| Aβ42 Double | auc | 2.6 × 10⁻¹⁰ | ** |
+| Aβ42 Single | lag_time | 5.1 × 10⁻¹¹ | **** |
+| Aβ42 Single | k_n | 1.5 × 10⁻¹⁰ | **** |
+| Aβ42 Double | lag_time | 5.6 × 10⁻¹⁰ | **** |
+| Aβ42 Double | k_n | 2.4 × 10⁻¹⁰ | **** |
+| Aβ42 Double | auc | 2.6 × 10⁻¹⁰ | **** |
 
 Elongation rate k₊ and secondary nucleation k₂ are **not** significantly
 different between WT and mutant in either isoform. The mutations act
