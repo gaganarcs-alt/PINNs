@@ -691,7 +691,7 @@ def compute_group_stats(bio_df: pd.DataFrame) -> pd.DataFrame:
                 if len(wt)>=3 and len(vals)>=3:
                     _,pval=_scipy_stats.mannwhitneyu(vals,wt,alternative="two-sided")
                     row["pval_vs_wt"]=float(pval)
-                    row["sig_vs_wt"]="**" if pval<0.01 else ("*" if pval<0.05 else "ns")
+                    row["sig_vs_wt"]="****" if pval<0.0001 else ("***" if pval<0.001 else ("**" if pval<0.01 else ("*" if pval<0.05 else "ns")))
             rows.append(row)
     return pd.DataFrame(rows)
 
@@ -1351,12 +1351,12 @@ def fig10_correlation_heatmap(pred_df, bio_df, out):
         for j in range(n):
             star = ""
             if i != j:
-                p = P2[i, j]; star = "***" if p < 0.001 else ("**" if p < 0.01 else ("*" if p < 0.05 else ""))
+                p = P2[i, j]; star = "****" if p < 0.0001 else ("***" if p < 0.001 else ("**" if p < 0.01 else ("*" if p < 0.05 else "")))
             txt = f"{M2[i,j]:.2f}" + (f"\n{star}" if star else "")
             ax.text(j, i, txt, ha="center", va="center", fontsize=8.5,
                     color="white" if abs(M2[i,j]) > 0.55 else "#222222")
     cb = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04); cb.set_label("Pearson correlation", fontsize=13)
-    ax.annotate("* p<0.05   ** p<0.01   *** p<0.001",
+    ax.annotate("* p<0.05   ** p<0.01   *** p<0.001   **** p<0.0001",
                 xy=(0.5, -0.14), xycoords="axes fraction", ha="center", fontsize=10, color="#555555")
     _save_fig(fig, out, "Figure10_correlation_heatmap")
 
